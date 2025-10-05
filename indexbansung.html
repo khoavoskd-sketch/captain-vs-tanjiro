@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>Captain vs Tanjiro — More Enemies</title>
+<style>
+  :root{
+    --bg1:#052f36; --bg2:#031718; --panel:#083a2f; --accent:#ffd166; --good:#06d6a0; --danger:#ff6b6b;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,var(--bg1),var(--bg2));color:#eaf6f7;-webkit-tap-highlight-color:transparent}
+  #wrap{max-width:980px;margin:8px auto;padding:10px;box-sizing:border-box}
+  canvas{display:block;width:100%;height:auto;border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.6);background:linear-gradient(180deg,#06383a,#022827)}
+  .ui{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px 6px}
+  .badge{background:rgba(255,255,255,0.03);padding:8px 12px;border-radius:10px;font-weight:700}
+  button{background:var(--accent);border:0;padding:8px 12px;border-radius:10px;font-weight:800;color:#042022;touch-action:manipulation}
+  .msg{position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:999;padding:12px 16px;border-radius:12px;background:rgba(0,0,0,0.7);font-weight:800;display:none}
+  @media (max-width:520px){ .badge{font-size:13px} button{padding:10px 12px} }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div class="ui">
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="badge">Vòng: <span id="round">1</span>/10</div>
+      <div class="badge">Điểm: <span id="score">0</span></div>
+      <div class="badge">Quái: <span id="enemies">0</span></div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button id="btnRestart">Chơi lại vòng này</button>
+      <button id="btnRestartAll">Bắt đầu từ đầu</button>
+      <button id="btnMusic">Nhạc: TẮT</button>
+    </div>
+  </div>
+
+  <canvas id="c"></canvas>
+</div>
+
+<div id="message" class="msg"></div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas(){
+  const DPR = window.devicePixelRatio || 1;
+  const wrap = document.getElementById('wrap');
+  const cssW = Math.min(980, Math.max(360, wrap.clientWidth));
+  canvas.style.width = cssW + 'px';
+  const internalW = Math.round(cssW * DPR);
+  const internalH = Math.round(internalW * 0.62);
+  canvas.width = internalW; canvas.height = internalH;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// --- State ---
+let round = 1, totalRounds = 10, score = 0;
+let enemies = [], bullets = [], particles = [];
+let isGameOver = false;
+let player = { x:0, y:0, radius:30 };
+let audioCtx = null, musicGain = null, sfxGain = null, musicOn = false;
+
+// UI refs
+const elRound = document.getElementById('round');
+const elScore = document.getElementById('score');
+const elEnemies = document.getElementById('enemies');
+const msgEl = document.getElementById('message');
+const btnRestart = document.getElementById('btnRestart');
+const btnRestartAll = document.getElementById('btnRestartAll');
+const btnMusic = document.getElementById('btnMusic');
+
+// --- Audio ---
+function ensureAudio(){
+  if (!audioCtx){
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    musicGain = audioCtx.createGain(); sfxGain = audioCtx.createGain();
+    musicGain.connect(audioCtx.destination); sfxGain.connect(audioCtx.destination);
+    musicGain.gain.value = 0; sfxGain.gain.value = 0.9;
+    const o = audioCtx.createOscillator(); o.type='sine'; o.frequency.value=120;
+    const g = audioCtx.createGain(); g.gain.value=0.02; o.connect(g); g.connect(musicGain); o.start();
+  }
+}
+function playSfx(type){
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  if (type==='shoot'){
+    const o = audioCtx.createOscillator(); o.type='triangle'; o.frequency.setValueAtTime(760,t);
+    const g = audioCtx.createGain(); g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.16,t+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t+0.16);
+    o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t+0.18);
+  } else if (type==='hit'){
+    const o = audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(260,t);
+    const g = audioCtx.createGain(); g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.16,t+0.01); g.gain.exponentialRampToValueAtTime(0.0001,t+0.14);
+    o.connect(g); g.connect(sfxGain); o.start(t); o.stop(t+0.18);
+  } else if (type==='boom'){
+    const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.12, audioCtx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i=0;i<d.length;i++) d[i] = (Math.random()*2-1) * Math.exp(-i/d.length*3);
+    const src = audioCtx.createBufferSource(); src.buffer = buf; const gg = audioCtx.createGain(); gg.gain.setValueAtTime(0.7,t); gg.gain.exponentialRampToValueAtTime(0.0001,t+0.18); src.connect(gg); gg.connect(sfxGain); src.start(t);
+  }
+}
+
+// --- Helpers ---
+function rand(min,max){ return min + Math.random()*(max-min); }
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function showMessage(text, ms=1600){ msgEl.innerText = text; msgEl.style.display='block'; setTimeout(()=> msgEl.style.display='none', ms); }
+
+// --- Difficulty tuning (more enemies) ---
+function getRoundCfg(r){
+  const baseCount = 1 + Math.floor((r-1) * 0.4);
+  const cfg = {
+    count: Math.max(2, baseCount),
+    speed: 0.12 + (r-1)*0.015,
+    hp: r >= 6 ? 2 : 1,
+    zigAmp: 14 + r*1.8,
+    zigFreq: 0.35 + r*0.02,
+    bossHp: (r===5 ? 4 : (r===10 ? 7 : 5)),
+    bossSpeed: (r===5 ? 0.10 : (r===10 ? 0.18 : 0.14)),
+    reinfChance: 0.15
+  };
+  if (r===5){
+    cfg.count = Math.max(2, Math.floor(baseCount*0.7));
+    cfg.speed = 0.10;
+  }
+  return cfg;
+}
+
+// --- Enemy creation ---
+function createEnemy(opts){
+  const e = {
+    id: Date.now() + Math.random(),
+    x: opts.x,
+    baseX: opts.x,
+    y: opts.y !== undefined ? opts.y : rand(-140, -30),
+    w: opts.type==='boss' ? 110 : 48,
+    h: opts.type==='boss' ? 110 : 48,
+    type: opts.type || 'normal',
+    hp: opts.hp || 1,
+    speed: opts.speed || 0.2,
+    zigAmp: opts.zigAmp || 24,
+    zigFreq: opts.zigFreq || 0.5,
+    phase: rand(0, Math.PI*2),
+    weakR: opts.type==='boss' ? 28 : 0
+  };
+  enemies.push(e);
+}
+
+// --- Spawn round ---
+function spawnRound(r){
+  enemies.length = 0; bullets.length = 0; particles.length = 0;
+  const cfg = getRoundCfg(r);
+  const count = cfg.count;
+  const cssW = canvas.width / (window.devicePixelRatio || 1);
+  for (let i=0;i<count;i++){
+    const gap = (cssW - 160) / Math.max(1, count-1);
+    const x = 80 + (count===1 ? (cssW/2 - 0) : gap * i) + rand(-12,12);
+    createEnemy({ x, type:'normal', hp: cfg.hp, speed: cfg.speed*(0.95 + Math.random()*0.12), zigAmp: cfg.zigAmp, zigFreq: cfg.zigFreq });
+  }
+  if (r === 5 || r === 10){
+    const cfg2 = getRoundCfg(r);
+    createEnemy({ x: cssW/2, type:'boss', hp: cfg2.bossHp, speed: cfg2.bossSpeed, zigAmp: cfg2.zigAmp, zigFreq: cfg2.zigFreq });
+  }
+  updateUI();
+}
+
+// --- Bullets ---
+function fireAt(tx,ty){
+  const px = player.x; const py = player.y - 24;
+  const ang = Math.atan2(ty - py, tx - px);
+  const spd = 26;
+  bullets.push({ x: px, y: py, vx: Math.cos(ang)*spd, vy: Math.sin(ang)*spd, r:7, dmg:2 });
+  playSfx('shoot');
+}
+function spawnParticles(x,y,col,n=10){ for (let i=0;i<n;i++) particles.push({ x,y,vx:rand(-2.5,2.5),vy:rand(-7,-1),life:rand(360,920),t:0,col }); }
+
+function circleRect(cx,cy,cr, rx,ry,rw,rh){
+  const closestX = clamp(cx, rx, rx+rw);
+  const closestY = clamp(cy, ry, ry+rh);
+  const dx = cx - closestX; const dy = cy - closestY;
+  return (dx*dx + dy*dy) < (cr*cr);
+}
+
+// --- Input ---
+canvas.addEventListener('touchstart', e => { e.preventDefault(); const t = e.touches[0]; handleTap(t.clientX, t.clientY); }, {passive:false});
+canvas.addEventListener('mousedown', e => { handleTap(e.clientX, e.clientY); });
+
+function handleTap(clientX, clientY){
+  const rect = canvas.getBoundingClientRect();
+  const cssX = clientX - rect.left;
+  const cssY = clientY - rect.top;
+  fireAt(cssX, cssY);
+  if (!audioCtx){ try{ ensureAudio(); audioCtx.resume(); }catch(e){} }
+}
+
+// --- UI handlers ---
+btnRestart.addEventListener('click', ()=>{ isGameOver = false; spawnRound(round); showMessage('Chơi lại vòng ' + round, 900); });
+btnRestartAll.addEventListener('click', ()=>{ round = 1; score = 0; isGameOver = false; spawnRound(round); showMessage('Bắt đầu từ đầu', 900); });
+btnMusic.addEventListener('click', ()=>{ if (!audioCtx){ ensureAudio(); try{ audioCtx.resume(); }catch(e){} } musicOn = !musicOn; musicGain.gain.value = musicOn ? 0.12 : 0; btnMusic.textContent = musicOn ? 'Nhạc: BẬT' : 'Nhạc: TẮT'; });
+
+// --- Main loop ---
+let prev = performance.now();
+function loop(now){
+  const dt = Math.min(40, now - prev);
+  update(dt);
+  draw();
+  prev = now;
+  requestAnimationFrame(loop);
+}
+
+// --- Update logic ---
+function update(dt){
+  if (isGameOver) return;
+
+  for (let i = bullets.length - 1; i >= 0; i--){
+    const b = bullets[i];
+    b.x += b.vx * (dt/16); b.y += b.vy * (dt/16);
+    if (b.x < -60 || b.x > (canvas.width/(window.devicePixelRatio||1))+60 || b.y < -120){ bullets.splice(i,1); continue; }
+    for (let j = enemies.length - 1; j >= 0; j--){
+      const e = enemies[j];
+      if (e.type === 'boss'){
+        const dx = b.x - e.x; const dy = b.y - e.y;
+        if (Math.hypot(dx,dy) <= e.weakR){
+          e.hp -= b.dmg;
+          bullets.splice(i,1);
+          playSfx('hit'); spawnParticles(b.x,b.y,'#ffd166',8);
+          if (e.hp <= 0){ spawnParticles(e.x,e.y,'#ff6b6b',26); score += 300; enemies.splice(j,1); }
+          break;
+        }
+      } else {
+        if (circleRect(b.x, b.y, b.r, e.x - e.w/2, e.y - e.h/2, e.w, e.h)){
+          e.hp -= b.dmg;
+          bullets.splice(i,1);
+          playSfx('hit'); spawnParticles(b.x,b.y,'#ffd166',6);
+          if (e.hp <= 0){ spawnParticles(e.x,e.y,'#ff6b6b',16); score += 70; enemies.splice(j,1); }
+          break;
+        }
+      }
+    }
+  }
+
+  for (let i = enemies.length - 1; i >= 0; i--){
+    const e = enemies[i];
+    e.phase += e.zigFreq * 0.02 * (dt/16);
+    e.x = e.baseX + Math.sin(e.phase) * e.zigAmp;
+    e.y += e.speed * (dt/16) * 12;
+    if (e.y + e.h/2 >= player.y - 8){
+      isGameOver = true; playSfx('boom'); showMessage('GAME OVER — Chơi lại vòng này', 1400);
+      return;
+    }
+  }
+
+  if (Math.random() < getRoundCfg(round).reinfChance * 0.01){
+    const cfg = getRoundCfg(round);
+    createEnemy({ x: rand(80, (canvas.width/(window.devicePixelRatio||1)) - 80), type:'normal', hp: cfg.hp, speed: cfg.speed * 0.95, zigAmp: cfg.zigAmp, zigFreq: cfg.zigFreq });
+  }
+
+  if (enemies.length === 0){
+    if (round < totalRounds){
+      round++; score += 120; spawnRound(round); elRound.textContent = round; showMessage('Vòng hoàn thành', 700);
+    } else {
+      score += 600; updateUI();
+      showMessage('Bạn chiến thắng! Đi ăn kem nha!', 2600);
+      isGameOver = true;
+      round = totalRounds + 1;
+    }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--){
+    const p = particles[i];
+    p.t += dt;
+    p.x += p.vx * (dt/16); p.y += p.vy * (dt/16);
+    p.vy += 0.08; p.vx *= 0.995;
+    if (p.t > p.life) particles.splice(i,1);
+  }
+
+  updateUI();
+}
+
+// --- UI ---
+function updateUI(){
+  elRound.textContent = Math.min(round, totalRounds);
+  elScore.textContent = score;
+  elEnemies.textContent = enemies.length;
+}
+
+// --- Draw ---
+function draw(){
+  const Wcss = canvas.width / (window.devicePixelRatio || 1);
+  const Hcss = canvas.height / (window.devicePixelRatio || 1);
+  ctx.clearRect(0,0,Wcss,Hcss);
+  const g = ctx.createLinearGradient(0,0,0,Hcss); g.addColorStop(0,'#063a3d'); g.addColorStop(1,'#022827'); ctx.fillStyle=g; ctx.fillRect(0,0,Wcss,Hcss);
+  ctx.fillStyle = 'rgba(255,255,255,0.02)'; for (let r=0;r<6;r++) ctx.fillRect(0, 8 + r*14, Wcss, 10);
+  ctx.fillStyle = '#07423a'; ctx.fillRect(36, 110, Wcss-72, Hcss-220);
+
+  for (const b of bullets){ ctx.fillStyle='#06d6a0'; ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill(); }
+  for (const e of enemies){
+    ctx.fillStyle = e.type==='boss' ? '#ff6b6b' : '#ffd166';
+    ctx.fillRect(e.x-e.w/2,e.y-e.h/2,e.w,e.h);
+    if (e.type==='boss'){ ctx.fillStyle='#ffcc00'; ctx.beginPath(); ctx.arc(e.x,e.y,e.weakR,0,Math.PI*2); ctx.fill(); }
+  }
+  for (const p of particles){ ctx.fillStyle=p.col; ctx.fillRect(p.x,p.y,2,2); }
+
+  ctx.fillStyle='#06d6a0'; ctx.beginPath(); ctx.arc(player.x,player.y,player.radius,0,Math.PI*2); ctx.fill();
+}
+
+// --- Init ---
+player.x = canvas.width/(window.devicePixelRatio||1)/2;
+player.y = canvas.height/(window.devicePixelRatio||1) - 40;
+spawnRound(round);
+loop(performance.now());
+</script>
+</body>
+</html>
